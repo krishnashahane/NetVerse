@@ -1,293 +1,17 @@
 const express = require("express");
-const cheerio = require("cheerio");
-const fetch = require("node-fetch");
-const http = require("http");
-const https = require("https");
-const path = require("path");
-const { URL } = require("url");
-const {
-  normalizeUrl,
-  safeLookup,
-  validateTargetUrl,
-} = require("./lib/network-policy");
+const path = require("node:path");
+const { createCrawler } = require("./lib/crawler");
+const { normalizeUrl, validateTargetUrl } = require("./lib/network-policy");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-const MAX_HTML_BYTES = 2 * 1024 * 1024;
-const MAX_GRAPH_NODES = 5000;
-const MAX_GRAPH_EDGES = 20000;
-const MAX_CRAWL_DURATION = 5 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 8000;
-const MAX_REDIRECTS = 5;
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 10;
 const MAX_RATE_BUCKETS = 5000;
-const MAX_LINKS_PER_PAGE = 1000;
 
 const rateBuckets = new Map();
-let activeController = null;
-
-function domainOf(url) {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return url;
-  }
-}
-
-async function readLimitedText(response, maxBytes) {
-  const declaredHeader = response.headers.get("content-length");
-  const declared = declaredHeader === null ? null : Number(declaredHeader);
-
-  if (declared !== null && Number.isFinite(declared) && declared > maxBytes) {
-    response.body?.destroy();
-    throw new Error("Response body exceeds the size limit.");
-  }
-
-  const chunks = [];
-  let total = 0;
-
-  try {
-    for await (const chunk of response.body) {
-      total += chunk.length;
-      if (total > maxBytes) {
-        response.body?.destroy();
-        throw new Error("Response body exceeds the size limit.");
-      }
-      chunks.push(chunk);
-    }
-  } catch (error) {
-    response.body?.destroy();
-    throw error;
-  }
-
-  return Buffer.concat(chunks, total).toString("utf8");
-}
-
-async function fetchHtml(startUrl) {
-  let currentUrl = startUrl;
-
-  for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
-    validateTargetUrl(currentUrl);
-
-    const controller = new AbortController();
-    activeController = controller;
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-
-    try {
-      const response = await fetch(currentUrl, {
-        headers: {
-          "User-Agent": "Netverse/2.0 (+https://github.com/krishnashahane/netverse)",
-          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-        },
-        redirect: "manual",
-        signal: controller.signal,
-        agent: agentFor(currentUrl),
-      });
-
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        response.body?.destroy();
-
-        if (!location || redirectCount === MAX_REDIRECTS) {
-          throw new Error("Too many redirects or missing redirect target.");
-        }
-
-        currentUrl = new URL(location, currentUrl).toString();
-        continue;
-      }
-
-      if (!response.ok) {
-        response.body?.destroy();
-        return {
-          ok: false,
-          status: response.status,
-          html: "",
-          url: currentUrl,
-        };
-      }
-
-      const contentType = response.headers.get("content-type") || "";
-      if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) {
-        response.body?.destroy();
-        return {
-          ok: false,
-          status: response.status,
-          html: "",
-          url: currentUrl,
-        };
-      }
-
-      const html = await readLimitedText(response, MAX_HTML_BYTES);
-
-      return {
-        ok: true,
-        status: response.status,
-        html,
-        url: currentUrl,
-      };
-    } finally {
-      clearTimeout(timeout);
-      if (activeController === controller) activeController = null;
-    }
-  }
-
-  throw new Error("Redirect limit exceeded.");
-}
-
-const nodes = new Map();
-const edgeSet = new Set();
-const edges = [];
-const visited = new Set();
-let crawling = false;
-let crawlQueue = [];
-let nodeIdCounter = 0;
-let maxDepth = 2;
-let maxPages = 60;
-let crawlDelay = 300;
-let crawlStartTime = 0;
-let crawlErrors = 0;
-let crawlStats = {
-  startedAt: null,
-  finishedAt: null,
-  errors: 0,
-  domains: new Set(),
-};
-
-function addNode(url, title, depth) {
-  if (nodes.has(url)) return nodes.get(url);
-  if (nodes.size >= MAX_GRAPH_NODES) return null;
-
-  const domain = domainOf(url);
-  const node = {
-    id: nodeIdCounter++,
-    url,
-    title: title || domain,
-    domain,
-    depth,
-    linkCount: 0,
-  };
-
-  nodes.set(url, node);
-  crawlStats.domains.add(domain);
-  return node;
-}
-
-function addEdge(srcUrl, tgtUrl) {
-  const source = nodes.get(srcUrl);
-  const target = nodes.get(tgtUrl);
-
-  if (!source || !target || source.id === target.id) return;
-  if (edges.length >= MAX_GRAPH_EDGES) return;
-
-  const key = String(source.id) + "->" + String(target.id);
-  if (edgeSet.has(key)) return;
-
-  edgeSet.add(key);
-  edges.push({ source: source.id, target: target.id });
-  source.linkCount += 1;
-  target.linkCount += 1;
-}
-
-async function crawlPage(url, depth) {
-  if (visited.has(url) || visited.size >= maxPages || !crawling) return;
-  visited.add(url);
-
-  try {
-    const result = await fetchHtml(url);
-
-    if (!result.ok) {
-      addNode(
-        url,
-        "[" + String(result.status) + "] " + domainOf(url),
-        depth,
-      );
-      crawlErrors += 1;
-      return;
-    }
-
-    const $ = cheerio.load(result.html);
-    const finalUrl = result.url;
-    const title =
-      $("title").first().text().trim().slice(0, 80) || domainOf(finalUrl);
-    const metaDesc =
-      $('meta[name="description"]').attr("content")?.trim().slice(0, 120) || "";
-
-    const node = addNode(finalUrl, title, depth);
-    if (!node) return;
-    if (metaDesc) node.description = metaDesc;
-
-    const links = new Set();
-
-    $("a[href]").each((_, element) => {
-      if (links.size >= MAX_LINKS_PER_PAGE) return false;
-      const href = $(element).attr("href");
-      const resolved = normalizeUrl(href, finalUrl);
-      if (resolved) links.add(resolved);
-      return undefined;
-    });
-
-    for (const link of links) {
-      if (nodes.size >= MAX_GRAPH_NODES || edges.length >= MAX_GRAPH_EDGES) break;
-
-      const target = addNode(link, domainOf(link), depth + 1);
-      if (target) addEdge(finalUrl, link);
-
-      if (
-        depth + 1 <= maxDepth &&
-        !visited.has(link) &&
-        crawlQueue.length < maxPages * 4
-      ) {
-        crawlQueue.push({ url: link, depth: depth + 1 });
-      }
-    }
-  } catch (error) {
-    crawlErrors += 1;
-  }
-}
-
-async function runCrawl(seedUrl) {
-  nodes.clear();
-  edgeSet.clear();
-  edges.length = 0;
-  visited.clear();
-  crawlQueue = [];
-  nodeIdCounter = 0;
-  crawlErrors = 0;
-  crawling = true;
-  crawlStartTime = Date.now();
-  crawlStats = {
-    startedAt: new Date().toISOString(),
-    finishedAt: null,
-    errors: 0,
-    domains: new Set(),
-  };
-
-  crawlQueue.push({ url: seedUrl, depth: 0 });
-
-  while (
-    crawlQueue.length > 0 &&
-    crawling &&
-    visited.size < maxPages &&
-    nodes.size < MAX_GRAPH_NODES
-  ) {
-    if (Date.now() - crawlStartTime > MAX_CRAWL_DURATION) break;
-
-    const item = crawlQueue.shift();
-    if (!item) break;
-
-    await crawlPage(item.url, item.depth);
-
-    if (crawlDelay > 0 && crawling) {
-      await new Promise((resolve) => setTimeout(resolve, crawlDelay));
-    }
-  }
-
-  crawling = false;
-  crawlStats.finishedAt = new Date().toISOString();
-  crawlStats.errors = crawlErrors;
-}
+const crawler = createCrawler();
 
 function requestKey(req) {
   return req.socket?.remoteAddress || "unknown";
@@ -353,9 +77,9 @@ app.use((req, res, next) => {
   res.setHeader(
     "Content-Security-Policy",
     "default-src 'self'; " +
-      "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " +
+      "script-src 'self' 'unsafe-inline'; " +
       "style-src 'self' 'unsafe-inline'; " +
-      "img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net; " +
+      "img-src 'self' data:; font-src 'self' data:; " +
       "connect-src 'self'; object-src 'none'; base-uri 'self'; " +
       "form-action 'self'; frame-ancestors 'none'",
   );
@@ -367,12 +91,25 @@ app.use((req, res, next) => {
   next();
 });
 
+// Other websites must not be able to start or stop crawls from a visitor's browser.
+app.use("/api", (req, res, next) => {
+  if (req.method === "POST" && req.headers["sec-fetch-site"] === "cross-site") {
+    return res.status(403).json({ error: "Cross-site requests are not allowed." });
+  }
+  return next();
+});
+
 app.use(express.json({ limit: "32kb", strict: true }));
 app.use(express.static(path.join(__dirname, "public"), {
   etag: true,
   maxAge: 0,
   fallthrough: true,
 }));
+
+// Three.js is served from the installed package, so the page needs no CDN.
+const threeBuild = path.dirname(require.resolve("three"));
+app.use("/vendor/three/build", express.static(threeBuild));
+app.use("/vendor/three/addons", express.static(path.join(threeBuild, "../examples/jsm")));
 
 function boundedInteger(value, fallback, minimum, maximum, name) {
   if (value === undefined || value === null) return fallback;
@@ -402,7 +139,7 @@ app.post("/api/crawl", crawlRateLimit, (req, res) => {
     return res.status(400).json({ error: error.message });
   }
 
-  if (crawling) {
+  if (crawler.isRunning()) {
     return res
       .status(409)
       .json({ error: "A crawl is already in progress. Stop it first." });
@@ -413,6 +150,9 @@ app.post("/api/crawl", crawlRateLimit, (req, res) => {
     return res.status(400).json({ error: "Invalid crawl URL." });
   }
 
+  let maxDepth;
+  let maxPages;
+  let crawlDelay;
   try {
     maxDepth = boundedInteger(depth, 2, 1, 4, "depth");
     maxPages = boundedInteger(pages, 60, 1, 300, "pages");
@@ -421,12 +161,7 @@ app.post("/api/crawl", crawlRateLimit, (req, res) => {
     return res.status(400).json({ error: error.message });
   }
 
-  runCrawl(normalizedSeed).catch((error) => {
-    console.error("Crawl failed:", error.message);
-    crawling = false;
-    crawlStats.finishedAt = new Date().toISOString();
-    crawlStats.errors += 1;
-  });
+  crawler.start(normalizedSeed, { maxDepth, maxPages, delay: crawlDelay });
 
   return res.json({
     status: "started",
@@ -438,41 +173,19 @@ app.post("/api/crawl", crawlRateLimit, (req, res) => {
 });
 
 app.post("/api/stop", crawlRateLimit, (_req, res) => {
-  crawling = false;
-  activeController?.abort();
-  crawlStats.finishedAt = new Date().toISOString();
-
+  crawler.stop();
+  const { visited, totalNodes, totalEdges } = crawler.stats();
   return res.json({
     status: "stopped",
-    visited: visited.size,
-    nodes: nodes.size,
-    edges: edges.length,
+    visited,
+    nodes: totalNodes,
+    edges: totalEdges,
   });
 });
 
-app.get("/api/graph", (_req, res) => {
-  return res.json({
-    nodes: Array.from(nodes.values()),
-    edges,
-    crawling,
-    visited: visited.size,
-  });
-});
+app.get("/api/graph", (_req, res) => res.json(crawler.graph()));
 
-app.get("/api/stats", (_req, res) => {
-  return res.json({
-    crawling,
-    visited: visited.size,
-    totalNodes: nodes.size,
-    totalEdges: edges.length,
-    errors: crawlErrors,
-    domains: crawlStats.domains.size,
-    domainList: Array.from(crawlStats.domains).slice(0, 50),
-    startedAt: crawlStats.startedAt,
-    finishedAt: crawlStats.finishedAt,
-    elapsed: crawlStartTime ? Date.now() - crawlStartTime : 0,
-  });
-});
+app.get("/api/stats", (_req, res) => res.json(crawler.stats()));
 
 app.get("/api/health", (_req, res) => {
   return res.json({ status: "ok", uptime: process.uptime() });
@@ -492,20 +205,32 @@ app.use((error, req, res, next) => {
     return res.status(400).json({ error: "Malformed JSON request body." });
   }
 
+  if (error?.status >= 400 && error.status < 500) {
+    return res.status(error.status).json({ error: "Invalid request." });
+  }
+
   console.error("Unhandled request error:", error?.message || "unknown error");
   return res.status(500).json({ error: "Internal server error." });
 });
 
 if (require.main === module) {
-  const server = app.listen(PORT, () => {
-    console.log("\\n  Netverse running at http://localhost:" + String(PORT) + "\\n");
+  const server = app.listen(PORT, (error) => {
+    if (error) {
+      console.error(
+        error.code === "EADDRINUSE"
+          ? `Port ${PORT} is already in use. Set PORT to use another one.`
+          : `NetVerse could not start: ${error.message}`,
+      );
+      process.exit(1);
+    }
+    console.log(`\n  NetVerse running at http://localhost:${PORT}\n`);
   });
 
   const shutdown = () => {
-    crawling = false;
-    activeController?.abort();
+    crawler.stop();
     server.close(() => process.exit(0));
-    server.closeIdleConnections?.();
+    server.closeIdleConnections();
+    setTimeout(() => process.exit(0), 5000).unref();
   };
 
   process.once("SIGINT", shutdown);

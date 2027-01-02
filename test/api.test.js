@@ -98,3 +98,32 @@ test("unknown API routes return a compact JSON 404", async () => {
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: "Not found." });
 });
+
+test("malformed paths are a client error", async () => {
+  const response = await fetch(baseUrl + "/%");
+  assert.ok([400, 404].includes(response.status));
+});
+
+test("cross-site pages cannot control crawls", async () => {
+  const response = await fetch(baseUrl + "/api/stop", {
+    method: "POST",
+    headers: { "sec-fetch-site": "cross-site" },
+  });
+  assert.equal(response.status, 403);
+});
+
+test("every script the page imports is served locally", async () => {
+  const page = await (await fetch(baseUrl + "/")).text();
+  assert.doesNotMatch(page, /cdn\./);
+
+  const { imports } = JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(page)[1]);
+  const modules = [...page.matchAll(/from "(three[^"]*)"/g)].map((match) => match[1]);
+  assert.ok(modules.length > 1);
+  for (const name of modules) {
+    const url = imports[name] || name.replace("three/addons/", imports["three/addons/"]);
+    const response = await fetch(baseUrl + url);
+    await response.arrayBuffer();
+    assert.equal(response.status, 200, url);
+    assert.match(response.headers.get("content-type"), /javascript/, url);
+  }
+});

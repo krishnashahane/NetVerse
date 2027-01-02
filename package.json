@@ -1,6 +1,6 @@
 {
   "name": "netverse",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Interactive 3D web-link explorer with a bounded, SSRF-resistant crawler.",
   "main": "server.js",
   "scripts": {
@@ -16,22 +16,24 @@
     "network",
     "galaxy"
   ],
-  "author": "",
+  "author": "Krishna Shahane",
   "license": "MIT",
   "type": "commonjs",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "dependencies": {
-    "cheerio": "^1.2.0",
-    "express": "^5.2.1",
-    "node-fetch": "^2.7.0"
+    "express": "^5.3.0",
+    "htmlparser2": "^12.0.0",
+    "node-fetch": "^2.7.0",
+    "three": "0.162.0"
   },
-  "overrides": {
-    "proxy-addr": "2.0.8",
-    "qs": "6.17.1",
-    "undici": "7.30.2",
-    "body-parser": "2.4.0",
-    "path-to-regexp": "8.4.0"
-  }
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/krishnashahane/NetVerse.git"
+  },
+  "bugs": {
+    "url": "https://github.com/krishnashahane/NetVerse/issues"
+  },
+  "homepage": "https://github.com/krishnashahane/NetVerse#readme"
 }

@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Netverse — Galaxy of the Internet</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌌</text></svg>" />
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -243,7 +244,7 @@
       <input id="urlInput" type="text" placeholder="Enter a URL to explore..." value="https://example.com" />
       <div class="row">
         <input id="depthInput" type="number" min="1" max="4" value="2" title="Crawl depth" placeholder="Depth" />
-        <input id="pagesInput" type="number" min="10" max="300" value="60" title="Max pages" placeholder="Max pages" />
+        <input id="pagesInput" type="number" min="1" max="300" value="60" title="Max pages" placeholder="Max pages" />
       </div>
       <div class="row">
         <button id="startBtn" onclick="startCrawl()">LAUNCH</button>
@@ -286,8 +287,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.162.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.162.0/examples/jsm/"
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/addons/"
       }
     }
   </script>
@@ -304,7 +305,14 @@
     const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 6000);
     camera.position.set(0, 100, 280);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch (err) {
+      document.getElementById("status").textContent =
+        "This browser cannot show 3D graphics. Turn on WebGL or hardware acceleration.";
+      throw err;
+    }
     renderer.setSize(innerWidth, innerHeight);
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -424,6 +432,9 @@
     }
 
     // ── Node and edge meshes ────────────────────────────────────────
+    // Meshes are rebuilt while crawling; the group keeps the rotation steady.
+    const galaxy = new THREE.Group();
+    scene.add(galaxy);
     let pointsMesh = null;
     let edgesMesh = null;
     let glowMesh = null;
@@ -448,8 +459,9 @@
     }
 
     function buildPointsMesh() {
-      if (pointsMesh) scene.remove(pointsMesh);
-      if (glowMesh) scene.remove(glowMesh);
+      removeMesh(pointsMesh);
+      removeMesh(glowMesh);
+      pointsMesh = glowMesh = null;
 
       const count = graphNodes.length;
       if (count === 0) return;
@@ -514,7 +526,8 @@
       });
 
       pointsMesh = new THREE.Points(geo, mat);
-      scene.add(pointsMesh);
+      pointsMesh.frustumCulled = false; // the nodes keep moving
+      galaxy.add(pointsMesh);
 
       // Outer glow layer
       const glowGeo = geo.clone();
@@ -551,11 +564,13 @@
       });
 
       glowMesh = new THREE.Points(glowGeo, glowMat);
-      scene.add(glowMesh);
+      glowMesh.frustumCulled = false;
+      galaxy.add(glowMesh);
     }
 
     function buildEdgesMesh() {
-      if (edgesMesh) scene.remove(edgesMesh);
+      removeMesh(edgesMesh);
+      edgesMesh = null;
       if (graphEdges.length === 0) return;
 
       const geo = new THREE.BufferGeometry();
@@ -586,7 +601,8 @@
       });
 
       edgesMesh = new THREE.LineSegments(geo, mat);
-      scene.add(edgesMesh);
+      edgesMesh.frustumCulled = false;
+      galaxy.add(edgesMesh);
     }
 
     // ── Force-directed layout (improved) ────────────────────────────
@@ -666,12 +682,72 @@
     }
 
     // ── Polling ─────────────────────────────────────────────────────
-    let polling = false;
+    let pollTimer = null;
+    let crawlId = null;
+
+    function schedulePoll(delay) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(pollGraph, delay);
+    }
+
+    function setCrawling(active) {
+      document.getElementById("startBtn").style.display = active ? "none" : "";
+      document.getElementById("stopBtn").style.display = active ? "" : "none";
+    }
+
+    function setStatus(text, { error = false, busy = false } = {}) {
+      const status = document.getElementById("status");
+      status.style.color = error ? "#f87171" : "";
+      status.replaceChildren();
+      if (busy) {
+        const indicator = document.createElement("span");
+        indicator.className = "crawling-indicator";
+        status.append(indicator);
+      }
+      status.append(document.createTextNode(text));
+    }
+
+    function removeMesh(mesh) {
+      if (!mesh) return;
+      galaxy.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+
+    function clearGraph() {
+      graphNodes = [];
+      graphEdges = [];
+      nodeById.clear();
+      positions = [];
+      velocities = [];
+      domainColors = {};
+      colorIndex = 0;
+      hoveredNode = null;
+      tooltip.style.display = "none";
+      removeMesh(pointsMesh);
+      removeMesh(edgesMesh);
+      removeMesh(glowMesh);
+      pointsMesh = edgesMesh = glowMesh = null;
+    }
 
     async function pollGraph() {
       try {
         const res = await fetch("/api/graph");
+        if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
+
+        // Another crawl replaced the one on screen.
+        if (data.crawlId !== crawlId) {
+          clearGraph();
+          crawlId = data.crawlId;
+        }
+
+        // Nothing has been crawled since the server started.
+        if (!data.crawling && data.visited === 0) {
+          setCrawling(false);
+          setStatus("Ready to explore the universe.");
+          return;
+        }
 
         // Add new nodes using Map for fast lookup
         for (const n of data.nodes) {
@@ -688,50 +764,26 @@
         }
         graphEdges = data.edges;
 
-        if (highlightFilter) applyFilter(highlightFilter);
+        applyFilter(highlightFilter);
         buildPointsMesh();
         buildEdgesMesh();
         updateStats(data);
         updateDomainLegend();
 
-        const statusEl = document.getElementById("status");
+        setCrawling(data.crawling);
         if (data.crawling) {
-          statusEl.replaceChildren();
-          const indicator = document.createElement("span");
-          indicator.className = "crawling-indicator";
-          const crawlCount = document.createElement("span");
-          crawlCount.className = "count";
-          crawlCount.textContent = String(data.visited);
-          statusEl.append(
-            indicator,
-            document.createTextNode("Crawling... "),
-            crawlCount,
-            document.createTextNode(" pages discovered"),
-          );
-          setTimeout(pollGraph, 800);
-        } else if (data.visited > 0) {
-          statusEl.replaceChildren();
-          const completeCount = document.createElement("span");
-          completeCount.className = "count";
-          completeCount.textContent = String(data.visited);
-          const edgeCount = document.createElement("span");
-          edgeCount.className = "count";
-          edgeCount.textContent = String(data.edges.length);
-          statusEl.append(
-            document.createTextNode("Complete — "),
-            completeCount,
-            document.createTextNode(" pages mapped, "),
-            edgeCount,
-            document.createTextNode(" connections"),
-          );
-          document.getElementById("startBtn").style.display = "";
-          document.getElementById("stopBtn").style.display = "none";
-          polling = false;
+          setStatus(`Crawling... ${data.visited} pages visited`, { busy: true });
+          schedulePoll(800);
+        } else if (data.errors >= data.visited) {
+          setStatus("Could not load that page. Check the address and try again.", { error: true });
+        } else {
+          setStatus(`Finished: ${data.visited} pages visited, ${data.edges.length} links found`);
           controls.autoRotate = true;
         }
       } catch (err) {
         console.error("Poll error:", err);
-        if (polling) setTimeout(pollGraph, 2000);
+        setStatus("Lost connection to the server. Retrying...", { error: true });
+        schedulePoll(2000);
       }
     }
 
@@ -829,75 +881,57 @@
     };
 
     // ── Controls ────────────────────────────────────────────────────
-    window.startCrawl = async function () {
-      const url = document.getElementById("urlInput").value.trim();
-      if (!url) return;
-
-      // Basic URL validation
-      try { new URL(url); } catch {
-        const status = document.getElementById("status");
-        status.textContent = "Invalid URL format";
-        status.style.color = "#f87171";
-        return;
-      }
-
-      // Reset
-      graphNodes = [];
-      graphEdges = [];
-      nodeById.clear();
-      positions = [];
-      velocities = [];
-      domainColors = {};
-      colorIndex = 0;
-      highlightFilter = "";
-      highlightedNodes.clear();
-      document.getElementById("searchInput").value = "";
-      if (pointsMesh) { scene.remove(pointsMesh); pointsMesh = null; }
-      if (edgesMesh) { scene.remove(edgesMesh); edgesMesh = null; }
-      if (glowMesh) { scene.remove(glowMesh); glowMesh = null; }
-
-      document.getElementById("startBtn").style.display = "none";
-      document.getElementById("stopBtn").style.display = "";
-      const status = document.getElementById("status");
-      status.style.color = "";
-      status.replaceChildren();
-      const indicator = document.createElement("span");
-      indicator.className = "crawling-indicator";
-      status.append(indicator, document.createTextNode("Initiating crawl..."));
-      controls.autoRotate = false;
-
-      const res = await fetch("/api/crawl", {
+    async function postJson(path, body) {
+      const res = await fetch(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(body),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || "Request failed.");
+    }
+
+    window.startCrawl = async function () {
+      const input = document.getElementById("urlInput");
+      let url = input.value.trim();
+      if (!url) return;
+
+      // Accept "example.com" as well as a full address.
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = "https://" + url;
+      if (!URL.canParse(url)) {
+        setStatus("That is not a valid web address.", { error: true });
+        return;
+      }
+      input.value = url;
+
+      setCrawling(true);
+      setStatus("Starting crawl...", { busy: true });
+
+      try {
+        await postJson("/api/crawl", {
           url,
           depth: parseInt(document.getElementById("depthInput").value) || 2,
           pages: parseInt(document.getElementById("pagesInput").value) || 60,
-        }),
-      });
-
-      const result = await res.json();
-      if (!res.ok) {
-        const status = document.getElementById("status");
-        status.textContent = result.error || "Request failed.";
-        status.style.color = "#f87171";
-        document.getElementById("startBtn").style.display = "";
-        document.getElementById("stopBtn").style.display = "none";
+        });
+      } catch (err) {
+        setCrawling(false);
+        setStatus(err.message, { error: true });
         return;
       }
 
-      polling = true;
-      setTimeout(pollGraph, 500);
+      document.getElementById("searchInput").value = "";
+      applyFilter("");
+      controls.autoRotate = false;
+      schedulePoll(300);
     };
 
     window.stopCrawl = async function () {
-      await fetch("/api/stop", { method: "POST" });
-      polling = false;
-      document.getElementById("startBtn").style.display = "";
-      document.getElementById("stopBtn").style.display = "none";
-      const status = document.getElementById("status");
-      status.textContent = "Crawl stopped.";
-      status.style.color = "";
+      try {
+        await postJson("/api/stop", {});
+        schedulePoll(0);
+      } catch (err) {
+        setStatus(err.message, { error: true });
+      }
     };
 
     window.resetCamera = function() {
@@ -908,7 +942,7 @@
 
     // ── Keyboard shortcuts ──────────────────────────────────────────
     document.addEventListener("keydown", (e) => {
-      if (e.target.tagName === "INPUT") return;
+      if (e.target.tagName === "INPUT" || e.ctrlKey || e.metaKey || e.altKey) return;
 
       switch (e.key.toLowerCase()) {
         case "r":
@@ -921,8 +955,8 @@
         case "f":
           if (hoveredNode && positions[hoveredNode.id]) {
             const p = positions[hoveredNode.id];
-            // Account for mesh rotation
-            const rotY = pointsMesh ? pointsMesh.rotation.y : 0;
+            // Account for galaxy rotation
+            const rotY = galaxy.rotation.y;
             const rx = p.x * Math.cos(rotY) + p.z * Math.sin(rotY);
             const rz = -p.x * Math.sin(rotY) + p.z * Math.cos(rotY);
             controls.target.set(rx, p.y, rz);
@@ -1073,6 +1107,7 @@
             sizeAttr.setX(i, Math.min(3.5 + (graphNodes[i].linkCount || 0) * 0.9, 16));
           }
           posAttr.needsUpdate = true;
+          pointsMesh.geometry.boundingSphere = null; // recomputed when hovering
           sizeAttr.needsUpdate = true;
         }
 
@@ -1104,9 +1139,7 @@
       }
 
       // Slow galaxy rotation
-      if (pointsMesh) pointsMesh.rotation.y += 0.0002;
-      if (edgesMesh) edgesMesh.rotation.y += 0.0002;
-      if (glowMesh) glowMesh.rotation.y += 0.0002;
+      galaxy.rotation.y += 0.0002;
 
       // Update time uniform for shaders
       if (pointsMesh && pointsMesh.material.uniforms) {
@@ -1120,6 +1153,7 @@
     }
 
     animate();
+    pollGraph(); // show a crawl that is already on the server
   </script>
 </body>
 </html>
