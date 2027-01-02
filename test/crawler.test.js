@@ -85,6 +85,11 @@ test("the page limit is respected", async () => {
   const crawler = createCrawler({ lookup });
   await crawler.start(site + "/", { ...options, maxPages: 1 });
   assert.equal(crawler.stats().visited, 1);
+
+  // A redirect is still one visited page.
+  await crawler.start(site + "/old", { ...options, maxPages: 2 });
+  assert.equal(crawler.stats().visited, 2);
+  assert.equal(byPath(crawler)["/deep"].title, "Deep");
 });
 
 test("unsafe or unusable responses are reported as unreachable", async () => {
