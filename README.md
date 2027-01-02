@@ -20,7 +20,11 @@ Open <http://localhost:3000>, type a web address such as `nodejs.org`, and press
 To use a different port:
 
 ```bash
+# macOS and Linux
 PORT=4000 npm start
+
+# Windows PowerShell
+$env:PORT=4000; npm start
 ```
 
 ## Using the galaxy
@@ -34,8 +38,8 @@ PORT=4000 npm start
 | Search box | Highlight matching pages |
 | Click a domain in the list | Highlight that website |
 | `F` | Move the camera to the star under the pointer |
-| `R` | Reset the view |
-| `H` | Hide or show the panel |
+| `R` | Show the whole galaxy again |
+| `H` | Hide or show the panel (small screens have a button) |
 
 Bigger stars have more links. Each colour is a different website, though colours repeat when there are more than 20.
 
@@ -112,12 +116,13 @@ npm audit     # checks packages for known problems
 | `public/index.html` | The 3D page |
 | `test/` | Tests |
 
-GitHub runs the tests on Node.js 22 and 24 for every pull request.
+GitHub runs the tests on Linux, Windows and macOS for every pull request.
 
 ## If something goes wrong
 
+- **"Unsupported engine" during install**: your Node.js is too old. Install the current version from [nodejs.org](https://nodejs.org/).
 - **"Port 3000 is already in use"**: start it with another port, as shown above.
-- **"Could not load that page"**: check the address. Some sites also block crawlers.
+- **"Could not load that page"**: check the address. Some sites also block crawlers, or show only one star because they build their links with JavaScript.
 - **"This browser cannot show 3D graphics"**: turn on hardware acceleration in your browser settings.
 
 Found a bug? [Open an issue](https://github.com/krishnashahane/NetVerse/issues).
