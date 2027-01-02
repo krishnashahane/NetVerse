@@ -4,7 +4,7 @@ const { createCrawler } = require("./lib/crawler");
 const { normalizeUrl, validateTargetUrl } = require("./lib/network-policy");
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT || 3000);
 
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 10;
@@ -214,6 +214,11 @@ app.use((error, req, res, next) => {
 });
 
 if (require.main === module) {
+  if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+    console.error("PORT must be a whole number from 0 to 65535.");
+    process.exit(1);
+  }
+
   const server = app.listen(PORT, (error) => {
     if (error) {
       console.error(
@@ -223,7 +228,7 @@ if (require.main === module) {
       );
       process.exit(1);
     }
-    console.log(`\n  NetVerse running at http://localhost:${PORT}\n`);
+    console.log(`\n  NetVerse running at http://localhost:${server.address().port}\n`);
   });
 
   const shutdown = () => {
