@@ -1,26 +1,12 @@
 # NetVerse
 
-NetVerse is a bounded public-web crawler that visualizes discovered hyperlinks as an interactive 3D galaxy. It uses Node.js, Express, Cheerio, and Three.js.
+NetVerse turns websites into a 3D galaxy. Give it a web address and it follows the links it finds, page by page. Every page becomes a star, and every link becomes a line between two stars.
 
-NetVerse is intended for sites you are authorized to crawl. It is not a general internet scanner and is designed to reject private and special-purpose network destinations.
+It runs on your own computer. There is no account, no database and no API key.
 
-## Features
+## Get started
 
-- Interactive Three.js graph with domain colouring, search, node inspection, statistics, and a minimap.
-- Breadth-first crawling with configurable depth, page count, and polite delay.
-- Manual redirect handling; every redirect is revalidated before the next request.
-- DNS resolution validation at connection time to reduce DNS-rebinding and SSRF exposure.
-- Bounded response sizes, per-page link extraction, crawl duration, graph nodes, and graph edges.
-- Crawl cancellation and request timeouts.
-- Rate-limited crawl control endpoints.
-- No database or account system; a single in-memory crawl is shared by the running process.
-
-## Requirements
-
-- Node.js 22 or newer
-- npm
-
-## Run locally
+You need [Node.js](https://nodejs.org/) 22.12 or newer, and a browser with WebGL.
 
 ```bash
 git clone https://github.com/krishnashahane/NetVerse.git
@@ -29,25 +15,66 @@ npm ci
 npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open <http://localhost:3000>, type a web address such as `nodejs.org`, and press **LAUNCH**.
 
-Development mode:
+To use a different port:
 
 ```bash
-npm run dev
+PORT=4000 npm start
 ```
+
+## Using the galaxy
+
+| Action | What it does |
+|---|---|
+| Drag | Turn the galaxy |
+| Scroll | Zoom in and out |
+| Hover over a star | Show the page title, address and number of links |
+| Click a star | Open that page in a new tab |
+| Search box | Highlight matching pages |
+| Click a domain in the list | Highlight that website |
+| `F` | Move the camera to the star under the pointer |
+| `R` | Reset the view |
+| `H` | Hide or show the panel |
+
+Bigger stars have more links. Each colour is a different website, though colours repeat when there are more than 20.
+
+**Depth** is how many clicks away from the first page NetVerse will go. **Max pages** is how many pages it will visit. Start small, because the galaxy grows quickly.
+
+## Limits
+
+These limits keep a crawl from running away:
+
+| What | Limit |
+|---|---|
+| Depth | 1 to 4 (default 2) |
+| Pages visited | 1 to 300 (default 60) |
+| Wait between pages | 100 to 5,000 ms (default 300) |
+| Time per crawl | 5 minutes |
+| Time per request | 8 seconds |
+| Page size | 2 MB |
+| Redirects followed per page | 5 |
+| Links read per page | 1,000 |
+| Galaxy size | 5,000 pages and 20,000 links |
+| Start and stop requests | 10 per minute for each visitor |
+
+Good to know:
+
+- NetVerse reads plain HTML. Links that a page adds later with JavaScript are not found.
+- The part of an address after `?` or `#` is ignored, so `/news?page=2` counts as `/news`.
+- One crawl runs at a time, and everyone using the same server sees the same galaxy.
+- The galaxy is kept in memory. Restarting the server clears it.
+- NetVerse does not read `robots.txt`. Only crawl sites you own or have permission to crawl.
 
 ## API
 
-| Method | Endpoint | Purpose |
+| Method | Path | What it does |
 |---|---|---|
-| GET | `/api/health` | Health check |
-| POST | `/api/crawl` | Start a bounded crawl |
-| POST | `/api/stop` | Stop the active crawl and abort the current request |
-| GET | `/api/graph` | Return current graph nodes and edges |
-| GET | `/api/stats` | Return crawl statistics |
-
-Start a crawl:
+| `POST` | `/api/crawl` | Start a crawl |
+| `POST` | `/api/stop` | Stop the current crawl |
+| `GET` | `/api/graph` | Get the pages and links found so far |
+| `GET` | `/api/stats` | Get totals, errors and timing |
+| `GET` | `/api/health` | Check that the server is running |
 
 ```bash
 curl -X POST http://localhost:3000/api/crawl \
@@ -55,66 +82,46 @@ curl -X POST http://localhost:3000/api/crawl \
   -d '{"url":"https://example.com","depth":2,"pages":60,"delay":300}'
 ```
 
-## Resource limits
-
-| Resource | Limit |
-|---|---:|
-| JSON request body | 32 KB |
-| Seed/normalized URL | 2,048 characters |
-| Crawl depth | 1–4 |
-| Pages visited | 1–300 |
-| Delay between pages | 100–5,000 ms |
-| Redirects per page | 5 |
-| Request timeout | 8 seconds |
-| Crawl duration | 5 minutes |
-| HTML response body | 2 MB |
-| Links considered per page | 1,000 |
-| Graph nodes | 5,000 |
-| Graph edges | 20,000 |
-| Rate-limit buckets per process | 5,000 |
-| Crawl start/stop requests per client | 10 per minute |
-
-The 3D force layout uses exact all-pairs repulsion for smaller graphs and bounded neighbour sampling above 350 nodes. This keeps the high-node-count view responsive at the cost of approximate physical layout.
+Only `url` is required.
 
 ## Security
 
-Arbitrary URL fetching makes SSRF prevention a critical boundary.
+NetVerse fetches addresses that people type in, so it is built to stay away from private networks:
 
-- Only HTTP and HTTPS targets are accepted.
-- URL credentials, oversized URLs, private IPs, and special-purpose addresses are rejected.
-- IPv4 and IPv6 checks include loopback, private, link-local, shared, documentation, multicast, reserved, IPv4-mapped IPv6, 6to4, and other non-global ranges.
-- DNS lookups reject a hostname if any returned address is private/reserved. The HTTP(S) agents use the same validation at connection time.
-- Redirects are handled manually, limited to five hops, and revalidated.
-- Response bodies are bounded while streaming; oversized or failed streams are destroyed.
-- ZIP files are not accepted; repository crawling fetches public HTTP(S) pages only.
-- Crawl control endpoints have bounded per-process rate-limit state.
-- Graph, response, request, and link-extraction growth is bounded.
-- Security headers are applied before static content and API routes.
-- Express fingerprinting is disabled; malformed/oversized JSON receives structured client errors.
-- Browser-controlled text is written through DOM text APIs rather than interpolated as HTML.
+- Only `http` and `https` addresses are allowed, and never with a username or password inside.
+- Private, local and reserved IP addresses are blocked. This is checked again on every redirect and every time a connection is made.
+- Other websites cannot start or stop crawls through your browser.
+- Text from crawled pages is always shown as plain text, never as HTML.
+- Three.js is served from your own server, so the page loads nothing from other sites.
 
-The address policy deliberately blocks special-use ranges conservatively. Network access controls are defense-in-depth; deploy behind an egress firewall that independently denies private, metadata, and reserved destinations.
+NetVerse has no login. If you put it on the internet, anyone who can reach it can start a crawl. Place it behind a reverse proxy with HTTPS and access control, and use a firewall to block outgoing traffic to private networks. Behind a proxy, all visitors share one request limit. Use a process manager such as systemd or Docker so it restarts if the machine does.
 
-## Deployment model and limitations
-
-- The graph and crawl controller are process-local and shared by all visitors of that process. Only one crawl may run at a time.
-- Restarting the server clears the graph.
-- Multiple instances do not share crawl state. A multi-instance deployment needs a job queue and shared state store, plus distributed rate limiting.
-- The crawler does not implement `robots.txt` enforcement. Respect each site's terms, crawl policy, and request limits.
-- HTML extraction is limited to a 2 MB response and a fixed number of links per page.
-
-For production deployment, use a reverse proxy with TLS, connection/request timeouts, an egress firewall, process supervision, structured logs, metrics, and alerting. Configure the platform's trusted proxy settings only when the application is actually behind a controlled proxy; otherwise use the direct socket address for rate limiting.
-
-## Tests
+## Development
 
 ```bash
-npm ci
-npm test
-npm audit --audit-level=high
+npm run dev   # restarts when a file changes
+npm test      # runs all tests, no internet needed
+npm audit     # checks packages for known problems
 ```
 
-The suite checks network-address policy, URL normalization, API validation, error handling, security headers, and the original server smoke checks. GitHub Actions runs on Node.js 22 and 24.
+| File | What is in it |
+|---|---|
+| `server.js` | Web server and API |
+| `lib/crawler.js` | Fetching pages and building the graph |
+| `lib/network-policy.js` | Rules for which addresses are allowed |
+| `public/index.html` | The 3D page |
+| `test/` | Tests |
+
+GitHub runs the tests on Node.js 22 and 24 for every pull request.
+
+## If something goes wrong
+
+- **"Port 3000 is already in use"**: start it with another port, as shown above.
+- **"Could not load that page"**: check the address. Some sites also block crawlers.
+- **"This browser cannot show 3D graphics"**: turn on hardware acceleration in your browser settings.
+
+Found a bug? [Open an issue](https://github.com/krishnashahane/NetVerse/issues).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)
